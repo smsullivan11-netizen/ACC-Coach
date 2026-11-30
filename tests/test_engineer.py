@@ -18,6 +18,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "agent"), str(ROOT), str(ROOT / "tests")]
+import acc_shm  # noqa: E402
 import accrec  # noqa: E402
 import fake_acc  # noqa: E402
 from engineer import Engineer  # noqa: E402
@@ -45,7 +46,25 @@ def replay(path: Path, track: str, car: str) -> Engineer:
     return e
 
 
+def crossing_validity():
+    pages = fake_acc.Pages(fake_acc.Car(fake_acc.Track()))
+    p = acc_shm.decode("physics", pages.physics())
+    st = acc_shm.decode("static", bytes(pages.st))
+    raw = acc_shm.decode("graphics", pages.graphics(acc_shm.STATUS_LIVE))
+    g = {field: raw[field] for field in GF}
+    e = Engineer()
+    # L2 is invalidated on the crossing frame. Hotlap mode skips it in completedLaps.
+    samples = [(0, 0, 1, 0), (59.99, 59990, 1, 0),
+               (60, 0, 0, 1), (119.99, 59990, 1, 1),
+               (120, 0, 1, 1), (179.99, 59990, 1, 1), (180, 0, 1, 2)]
+    for t, cur, valid, completed in samples:
+        g.update(iCurrentTime=cur, isValidLap=valid, completedLaps=completed, iLastTime=60000 if completed else 0)
+        e.feed(t, p, g, st)
+    assert [lap.valid for lap in e.laps] == [True, False, True]
+
+
 def main():
+    crossing_validity()
     out = Path(tempfile.mkdtemp())
     expect = fake_acc.write_session(out / "session.accrec")
     e = replay(out / "session.accrec", "fake_track", fake_acc.CAR)

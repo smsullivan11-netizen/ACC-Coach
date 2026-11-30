@@ -7,7 +7,7 @@ export const APP_RELEASE = {
   sizeMb: 21.3,
   date: "2026-10-27",
   notes: [
-    "Race HQ live clock: during a timed race, the app sends ACC's remaining race time to the team's Race HQ page, so its clock follows the game (only for drivers in the race plan, on the race's track).",
+    "Fixed lap validity around the finish line so early and late track-limit cuts are recorded on the correct lap.",
   ],
 };
 
