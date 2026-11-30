@@ -132,28 +132,42 @@ def _position_source(p: dict, g: dict, p_tg: np.ndarray, g_tg: np.ndarray):
 
 
 def _crossings(g: dict, g_tg: np.ndarray) -> list[dict]:
-    """Line crossings: frames where completedLaps increases. Exact instant = frame time − the
-    game's lap timer at that frame; official lap time = iLastTime once updated.
+    """Line crossings confirmed by completedLaps, located at the lap timer reset when available.
+    The counter can update on a different frame from the timer and the current-lap flags.
     Hotlap mode (and invalid laps there) does not count laps in completedLaps: a crossing is then the
     frame where the car's track position wraps (≈1 → ≈0) while the lap timer resets; no official time
     (the lap is timed from the recording). Partial laps (restarts) are left out later by distance."""
-    laps = g["completedLaps"]
-    counted = list(np.flatnonzero(np.diff(laps) > 0) + 1)
+    counted = np.flatnonzero(np.diff(g["completedLaps"]) > 0) + 1
     npos, cur_all = g["normalizedCarPosition"], g["iCurrentTime"]
     resets = np.flatnonzero(np.diff(cur_all) < -5000) + 1                 # lap timer back to ~0
-    wraps = [k for k in np.flatnonzero(np.diff(npos) < -0.5) + 1           # position ≈1 → ≈0 (a few frames apart)
-             if len(resets) and np.min(np.abs(resets - k)) <= 10]
-    # the crossing instant is the timer reset (the game's timing line), not the position wrap
-    extra = [int(resets[np.argmin(np.abs(resets - k))]) for k in wraps if not any(abs(int(k) - int(c)) <= 120 for c in counted)]
+    frame_ns = g["t_ns"]
+    counted_at = {}
+    for counter in counted:
+        frame = counter
+        if len(resets):
+            reset = resets[np.argmin(np.abs(frame_ns[resets] - frame_ns[counter]))]
+            if abs(frame_ns[reset] - frame_ns[counter]) <= 1_000_000_000 and reset not in counted_at:
+                frame = reset
+        counted_at[frame] = counter
+
+    extra = set()
+    for wrap in np.flatnonzero(np.diff(npos) < -0.5) + 1:
+        if len(resets):
+            reset = resets[np.argmin(np.abs(resets - wrap))]
+            if abs(reset - wrap) <= 10:
+                extra.add(reset)
+
     out = []
-    for k in sorted(counted + extra):
+    for k in sorted(counted_at.keys() | extra):
         cur = g["iCurrentTime"][k]
         t = g_tg[k] - cur / 1000 if 0 <= cur < 1000 else g_tg[k]
-        if k in counted:
-            nxt = np.flatnonzero(g["iLastTime"][k:k + 60] != g["iLastTime"][k - 1])
-            last_ms = int(g["iLastTime"][k + nxt[0]]) if len(nxt) else int(g["iLastTime"][k])
-        else:
-            last_ms = 0
+        last_ms = 0
+        if k in counted_at:
+            counter = counted_at[k]
+            first, last = sorted((k, counter))
+            times = g["iLastTime"][first:last + 60]
+            updated = np.flatnonzero(times != g["iLastTime"][first - 1])
+            last_ms = int(times[updated[0]] if len(updated) else times[0])
         out.append({"t": float(t), "frame": int(k), "official_ms": last_ms})
     return out
 
@@ -212,6 +226,7 @@ def load_recording(path: str, track_length: float | None = None, tol: float = 0.
     g_tg = np.interp(g["t_ns"] / 1e9, p["t_ns"] / 1e9, p_tg)
     live = np.isin(g["status"], (shm.STATUS_LIVE, shm.STATUS_PAUSE))
     head.conditions = session_conditions(p, g, live, p_tg, g_tg)
+    driving = g["status"] == shm.STATUS_LIVE
     pos, _ = _position_source(p, g, p_tg, g_tg)
     npos_u = np.unwrap(g["normalizedCarPosition"].astype(float), period=1.0)
     lock = shm.STEER_LOCK_DEG.get(car)
@@ -233,6 +248,11 @@ def load_recording(path: str, track_length: float | None = None, tol: float = 0.
             tq = to_clock(np.arange(int(lap_time * f)) / f)
         else:
             tq, lap_time = a + np.arange(int((b - a) * f)) / f, b - a
+        # Graphics flags follow the timer cycle. The interpolated crossing time is for physics
+        # samples and can fall on either side of the graphics frame where the new lap starts.
+        frames = np.arange(c0["frame"], c1["frame"])
+        driving_frames = frames[driving[frames]]
+        valid_samples = g["isValidLap"][driving_frames] > 0
         ip = lambda x: np.interp(tq, p_tg, x)
         data = {
             "SPEED": ip(p["speedKmh"]) / 3.6,
@@ -248,10 +268,10 @@ def load_recording(path: str, track_length: float | None = None, tol: float = 0.
             "ABS_PCT": 100 * ip(abs_share),
             "TC_PCT": 100 * ip(tc_share),
             "NPOS": np.interp(tq, g_tg, npos_u) % 1.0,
-            # 1 while the lap is still valid (the game's flag): the site uses where a lap was cut to
-            # place the white lines (app 0.2.0)
-            "VALID": (hold(tq, g_tg, g["isValidLap"]) > 0).astype(float),
         }
+        if len(valid_samples):
+            # ACC invalidates the lap from the first cut onward. The site uses that position.
+            data["VALID"] = hold(tq, g_tg[driving_frames], np.logical_and.accumulate(valid_samples)).astype(float)
         if has_levels:   # electronics settings (graphics page): TC, TC2 (tcCutLevel), ABS, engine map (0-based)
             data.update(TC_LEVEL=hold(tq, g_tg, g["tcLevel"]).astype(float), TC2_LEVEL=hold(tq, g_tg, g["tcCutLevel"]).astype(float),
                         ABS_LEVEL=hold(tq, g_tg, g["absLevel"]).astype(float), ENGINE_MAP=hold(tq, g_tg, g["engineMap"]).astype(float) + 1)
@@ -260,9 +280,7 @@ def load_recording(path: str, track_length: float | None = None, tol: float = 0.
         if pos is not None:
             data.update({name: ip(pos[:, i]) for i, name in enumerate(POS_CHANNELS)})
 
-        in_lap = (g_tg > a + 0.1) & (g_tg < b) & live
-        pit = g["isInPitLane"][(g_tg >= a) & (g_tg < b)] > 0
-        frames = np.flatnonzero((g_tg >= a) & (g_tg < b))
+        pit = g["isInPitLane"][frames] > 0
         side = ""
         if pit.any():
             first = g_tg[frames[np.argmax(pit)]] - a
@@ -271,7 +289,7 @@ def load_recording(path: str, track_length: float | None = None, tol: float = 0.
         fuel = float(np.mean(ip(p["fuel"]))) if "fuel" in p else None
         laps.append(Lap(n, a, b, lap_time, float(data["SPEED"].sum() / f), data, {k: f for k in data}, pit=side,
                         game_time=c1["official_ms"] / 1000 if c1["official_ms"] > 0 else None,
-                        game_valid=bool(np.all(g["isValidLap"][in_lap] > 0)) if in_lap.any() else None,
+                        game_valid=bool(valid_samples.all()) if len(valid_samples) else None,
                         fuel_l=fuel if fuel is not None and fuel > 0 else None))
     if not laps:
         return head, laps, 0.0

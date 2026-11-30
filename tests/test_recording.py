@@ -8,6 +8,7 @@ Usage: python tests/test_recording.py
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
@@ -80,8 +81,47 @@ def main():
 
     print()
     assert recording.check(str(path)), "check report"
+    crossing_validity(path, expect["lap_ms"])
     lap_timer(out, expect)
     print("OK —", out)
+
+
+def crossing_validity(path: Path, lap_ms: list[int]):
+    rec = recording.accrec.read_recording(path)
+    g = rec.graphics
+    _, start, _, end, next_reset, *_ = np.flatnonzero(np.diff(g["iCurrentTime"]) < -5000) + 1
+    g["isValidLap"] = np.ones_like(g["isValidLap"])
+    g["isValidLap"][start] = 0                 # start of L2, before the counter catches up
+    g["isValidLap"][end - 1] = 0               # last frame of L3, before ACC resets validity
+    paused = (end + next_reset) // 2
+    g["status"] = g["status"].copy()
+    g["status"][paused] = recording.shm.STATUS_PAUSE
+    g["isValidLap"][paused] = 0
+    delayed = np.searchsorted(g["t_ns"], g["t_ns"][start] + 350_000_000)
+    early = np.searchsorted(g["t_ns"], g["t_ns"][next_reset] - 180_000_000)
+    for field in ("completedLaps", "iLastTime"):
+        g[field] = g[field].copy()
+        g[field][start:delayed] = g[field][start - 1]
+        g[field][early:next_reset] = g[field][next_reset]
+
+    # Keep an untimed crossing too, as in Hotlap mode when ACC doesn't count an invalid lap.
+    g["completedLaps"][end:] -= 1
+    g["iLastTime"][end:early] = g["iLastTime"][end - 1]
+    game_clock = recording.game_clock
+    with (patch.object(recording.accrec, "read_recording", return_value=rec),
+          patch.object(recording, "game_clock", side_effect=lambda *a: tuple(x * 1.05 for x in game_clock(*a)))):
+        head, laps, ref = recording.load_recording(str(path))
+    expected_valid = [True, False, False, True, True]
+    assert [l.game_valid for l in laps] == expected_valid
+    assert [round(l.game_time * 1000) if l.game_time else None for l in laps] == [*lap_ms[:2], None, *lap_ms[3:]]
+    assert [l.comparable for l in laps] == [False, False, False, True, False]
+    assert laps[0].data["VALID"].all() and not laps[1].data["VALID"].any()
+    assert laps[2].data["VALID"][0] and laps[3].data["VALID"].all()
+    cmap = cn.build_corner_map(acc.resample_by_distance(laps[3], ref), head.venue)
+    exported = bundle.build_bundle(str(path), head, laps, ref, cmap)["laps"]
+    assert [l["game_valid"] for l in exported] == expected_valid
+    assert [l["excluded_reasons"] for l in exported] == [["pit_out"], ["game_invalid"], ["game_invalid"], [], ["pit_in"]]
+    print("  crossing validity: early cut, late cut, pause, out-of-sync counter and untimed lap")
 
 
 def lap_timer(out: Path, expect: dict):

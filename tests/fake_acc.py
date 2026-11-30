@@ -147,10 +147,14 @@ class Pages:
         self.p_id = self.g_id = 0
         self.session, self.session_index = session, session_index
         st = self.st
-        st.smVersion, st.acVersion, st.track, st.carModel = "1.9", "1.10.2", "fake_track", CAR
-        st.playerName, st.playerSurname, st.playerNick = "Test", "Driver", "TDR"
+        # Write ACC's UTF-16 fields through the page layout on Windows and on replay hosts.
+        static = np.frombuffer(st, dtype=shm.PAGES["static"][2], count=1)[0]
+        for field, value in {"smVersion": "1.9", "acVersion": "1.10.2", "track": "fake_track", "carModel": CAR,
+                             "playerName": "Test", "playerSurname": "Driver", "playerNick": "TDR",
+                             "dryTyresName": "DHF", "wetTyresName": "WH"}.items():
+            encoded = np.frombuffer(value.encode("utf-16-le"), dtype="<u2")
+            static[field][:len(encoded)] = encoded
         st.numberOfSessions, st.numCars, st.sectorCount, st.maxRpm, st.isOnline = 1, 5, 3, 7000, 0
-        st.dryTyresName, st.wetTyresName = "DHF", "WH"
         st.maxFuel, st.isTimedRace = 120.0, 1
 
     def physics(self) -> bytes:
