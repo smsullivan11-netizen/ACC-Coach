@@ -2,10 +2,10 @@
 // (agent/build.ps1 copies it there and updates version, size and date). `notes`: what's new, shown on
 // the download page and posted once on Discord when the release goes live (lib/discord.ts announceRelease).
 export const APP_RELEASE = {
-  version: "0.5",
+  version: "0.6",
   file: "/downloads/ACC-Coach-Setup.exe",
-  sizeMb: 21.3,
-  date: "2026-10-27",
+  sizeMb: 20.3,
+  date: "2026-11-30",
   notes: [
     "Fixed lap validity around the finish line so early and late track-limit cuts are recorded on the correct lap.",
   ],
