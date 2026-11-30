@@ -3,7 +3,6 @@ name: Build ACC Coach 0.6 for Windows
 on:
   push:
     branches: [codex/acc-coach-0.6-windows-build]
-    paths: [.github/workflows/acc-coach-windows-build.yml]
 
 permissions:
   contents: read
@@ -11,7 +10,7 @@ permissions:
 jobs:
   build:
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
